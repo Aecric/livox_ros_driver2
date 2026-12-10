@@ -41,6 +41,8 @@ FROM ros:${ROS_DISTRO}-perception AS builder
 ARG TARGETARCH
 # QEMU 模拟下并行度要保守; 宿主内存充足可 --build-arg BUILD_JOBS=4 调高
 ARG BUILD_JOBS=2
+# Optional release version from CI (the ROS manifest uses three numeric parts).
+ARG DEB_UPSTREAM_VERSION=""
 # Livox-SDK2 版本; --build-arg LIVOX_SDK2_REF=v1.x.x 钉版本
 ARG LIVOX_SDK2_REF=master
 # 可选: Ubuntu apt 镜像. 为空时沿用 ROS 基础镜像自带 sources.
@@ -197,6 +199,15 @@ bloom-generate rosdebian \
     --os-name ubuntu \
     --os-version "${OS_VERSION}" \
     --ros-distro "${ROS_DISTRO}"
+
+if [[ -n "${DEB_UPSTREAM_VERSION}" ]]; then
+    RELEASE_VERSION="${DEB_UPSTREAM_VERSION}-0${OS_VERSION}"
+    dpkg --validate-version "${RELEASE_VERSION}"
+    DEBFULLNAME="Livox Driver CI" DEBEMAIL="actions@users.noreply.github.com" \
+        dch --force-bad-version --newversion "${RELEASE_VERSION}" --distribution "${OS_VERSION}" \
+        "Build from the Livox driver release tag."
+    test "$(dpkg-parsechangelog -ldebian/changelog -SVersion)" = "${RELEASE_VERSION}"
+fi
 
 PKG=$(dpkg-parsechangelog -ldebian/changelog -SSource)
 echo "==> bloom binary package name: ${PKG}"

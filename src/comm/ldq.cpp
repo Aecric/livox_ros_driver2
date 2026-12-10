@@ -96,6 +96,7 @@ bool QueuePrePop(LidarDataQueue *queue, StoragePacket *storage_packet) {
 
   uint32_t rd_idx = queue->rd_idx & queue->mask;
 
+  storage_packet->timing = queue->storage_packet[rd_idx].timing;
   storage_packet->base_time = queue->storage_packet[rd_idx].base_time;
   storage_packet->points_num = queue->storage_packet[rd_idx].points_num;
   storage_packet->points.resize(queue->storage_packet[rd_idx].points_num);
@@ -133,7 +134,8 @@ bool QueueIsEmpty(LidarDataQueue *queue) {
   return (queue->rd_idx == queue->wr_idx);
 }
 
-uint32_t QueuePushAny(LidarDataQueue *queue, uint8_t *data, const uint64_t base_time) {
+uint32_t QueuePushAny(LidarDataQueue *queue, uint8_t *data, const uint64_t base_time,
+                      PointFrameTiming timing) {
   uint32_t wr_idx = queue->wr_idx & queue->mask;
   PointPacket* lidar_point_data = reinterpret_cast<PointPacket*>(data);
   queue->storage_packet[wr_idx].base_time = base_time;
@@ -143,6 +145,8 @@ uint32_t QueuePushAny(LidarDataQueue *queue, uint8_t *data, const uint64_t base_
   queue->storage_packet[wr_idx].points.resize(lidar_point_data->points_num);
   memcpy(queue->storage_packet[wr_idx].points.data(), lidar_point_data->points, sizeof(PointXyzlt) * (lidar_point_data->points_num));
 
+  timing.enqueued_ns = DriverSteadyNs();
+  queue->storage_packet[wr_idx].timing = timing;
   queue->wr_idx++;
   return 1;
 }

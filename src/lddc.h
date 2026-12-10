@@ -29,6 +29,9 @@
 
 #include "driver_node.h"
 #include "lds.h"
+#ifdef BUILDING_ROS2
+#include "pointcloud_publish_worker.h"
+#endif
 
 namespace livox_ros {
 
@@ -109,6 +112,17 @@ class Lddc final {
   void PollingLidarImuData(uint8_t index, LidarDevice *lidar);
 
   void PublishPointcloud2(LidarDataQueue *queue, uint8_t index);
+  void PublishCustomFrame(uint8_t index, const StoragePacket& pkg);
+  void ReportPointcloudTiming(const char* topic, uint8_t index, const StoragePacket& pkg,
+                              int64_t convert_start, int64_t publish_start,
+                              int64_t publish_end, int64_t publish_wall,
+                              int64_t& last_log_ns);
+  int64_t last_lidar_log_ns_ = 0;
+  int64_t last_pointcloud_log_ns_ = 0;
+#ifdef BUILDING_ROS2
+  uint64_t replaced_pointcloud_frames_[kMaxSourceLidar]{};
+#endif
+  void PublishPointcloudFrame(uint8_t index, const StoragePacket& pkg);
   void PublishCustomPointcloud(LidarDataQueue *queue, uint8_t index);
   void PublishPclMsg(LidarDataQueue *queue, uint8_t index);
 
@@ -144,6 +158,7 @@ class Lddc final {
   uint8_t transfer_format_;
   uint8_t use_multi_topic_;
 #ifdef BUILDING_ROS2
+  std::unique_ptr<PointcloudPublishWorker<StoragePacket>> pointcloud_worker_;
   bool qos_lidar_best_effort_ = true;       // /livox/lidar
   bool qos_pointcloud_best_effort_ = true;  // /livox/pointcloud
   bool qos_imu_best_effort_ = true;         // /livox/imu

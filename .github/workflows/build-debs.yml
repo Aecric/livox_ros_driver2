@@ -1,9 +1,6 @@
 name: Build .deb packages
 
-# 触发条件 (三种都会建/挂载 Release):
-#   - push v* 标签:    用 tag 名建 Release
-#   - Release 发布:    挂载到该 Release
-#   - 手动触发:        tag 留空则自动生成 manual-<utc>-<sha7>
+# Version tags build all packages before publishing the release.
 on:
   push:
     tags:
@@ -21,57 +18,42 @@ on:
         type: boolean
         default: true
 
+concurrency:
+  group: livox-release-${{ inputs.tag || github.event.release.tag_name || github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  # 先创建 (或复用) Release, 避免多个 matrix job 并发 create 时竞态
   prepare:
-    name: Prepare release
+    name: Determine release version
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
     steps:
-      - name: Compute release tag
+      - name: Resolve tag and Debian version
         id: tag
-        run: |
-          case "${{ github.event_name }}" in
-            release)
-              TAG="${{ github.event.release.tag_name }}"
-              ;;
-            workflow_dispatch)
-              if [ -n "${{ inputs.tag }}" ]; then
-                TAG="${{ inputs.tag }}"
-              else
-                TAG="manual-$(date -u +%Y%m%d-%H%M%S)-${GITHUB_SHA::7}"
-              fi
-              ;;
-            *)
-              TAG="${{ github.ref_name }}"
-              ;;
-          esac
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "Resolved tag: ${TAG}"
-
-      - name: Ensure release exists
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ steps.tag.outputs.tag }}
+          REQUESTED_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+          REQUESTED_PRERELEASE: ${{ inputs.prerelease || github.event.release.prerelease }}
         run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG already exists, will append assets."
-            exit 0
+          set -euo pipefail
+          case "$GITHUB_EVENT_NAME" in
+            push) tag="$GITHUB_REF_NAME" ;;
+            *) tag="${REQUESTED_TAG:-manual-$(date -u +%Y%m%d-%H%M%S)-${GITHUB_SHA::7}}" ;;
+          esac
+          git check-ref-format "refs/tags/$tag"
+
+          version=""
+          prerelease="${REQUESTED_PRERELEASE:-false}"
+          if [[ "$tag" =~ ^v?([0-9]+\.[0-9]+\.[0-9]+)(-rc([0-9]+))?$ ]]; then
+            version="${BASH_REMATCH[1]}"
+            if [[ -n "${BASH_REMATCH[3]}" ]]; then
+              version+="~rc${BASH_REMATCH[3]}"
+              prerelease=true
+            fi
           fi
-          PRERELEASE_FLAG=""
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] \
-             && [ "${{ inputs.prerelease }}" = "true" ]; then
-            PRERELEASE_FLAG="--prerelease"
-          fi
-          gh release create "$TAG" \
-            --target "$GITHUB_SHA" \
-            --title "$TAG" \
-            --generate-notes \
-            $PRERELEASE_FLAG
+          printf 'tag=%s\nversion=%s\nprerelease=%s\n' "$tag" "$version" "$prerelease" >> "$GITHUB_OUTPUT"
 
   build:
     name: ${{ matrix.ros_distro }} / ${{ matrix.arch }}
@@ -80,7 +62,7 @@ jobs:
     timeout-minutes: 360
     continue-on-error: ${{ matrix.experimental || false }}
     permissions:
-      contents: write
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -175,18 +157,77 @@ jobs:
           build-args: |
             ROS_DISTRO=${{ matrix.ros_distro }}
             BUILD_JOBS=2
+            DEB_UPSTREAM_VERSION=${{ needs.prepare.outputs.version }}
           outputs: type=local,dest=./debs
           # Per-arch GHA cache keeps native amd64/arm64 builds isolated.
           cache-from: type=gha,scope=${{ matrix.ros_distro }}-${{ matrix.arch }}
           cache-to: type=gha,scope=${{ matrix.ros_distro }}-${{ matrix.arch }},mode=max
 
-      - name: List .deb
-        run: ls -lh debs/
+      - name: Verify Debian package
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+          ROS_DISTRO: ${{ matrix.ros_distro }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          packages=(debs/*.deb)
+          test "${#packages[@]}" -eq 1
+          package="${packages[0]}"
+          test "$(dpkg-deb -f "$package" Package)" = "ros-$ROS_DISTRO-livox-ros-driver2"
+          test "$(dpkg-deb -f "$package" Architecture)" = "$ARCH"
+          if [[ -n "$VERSION" ]]; then
+            case "$ROS_DISTRO" in
+              humble) codename=jammy ;;
+              jazzy) codename=noble ;;
+              lyrical) codename=resolute ;;
+            esac
+            test "$(dpkg-deb -f "$package" Version)" = "$VERSION-0$codename"
+          fi
 
-      - name: Upload to Release
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: livox-${{ matrix.ros_distro }}-${{ matrix.arch }}-deb
+          path: debs/*.deb
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub release
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: livox-*-deb
+          path: debs
+          merge-multiple: true
+
+      - name: Publish release with packages
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.prepare.outputs.tag }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
         run: |
-          gh release upload "$TAG" debs/*.deb --clobber
+          set -euo pipefail
+          shopt -s nullglob
+          for distro in humble jazzy; do
+            for arch in amd64 arm64; do
+              package=(debs/ros-"$distro"-livox-ros-driver2_*_"$arch".deb)
+              test "${#package[@]}" -eq 1
+            done
+          done
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" debs/*.deb --clobber
+          else
+            flags=()
+            if [[ "$PRERELEASE" = true ]]; then
+              flags+=(--prerelease --latest=false)
+            fi
+            gh release create "$TAG" debs/*.deb --target "$GITHUB_SHA" --title "$TAG" \
+              --generate-notes "${flags[@]}"
+          fi

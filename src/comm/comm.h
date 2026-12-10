@@ -30,6 +30,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include <chrono>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -145,6 +146,32 @@ typedef union {
   int64_t stamp;
 } LdsStamp;
 
+// Use monotonic time for durations and wall time only to compare timestamps.
+inline int64_t DriverSteadyNs() {
+  using namespace std::chrono;
+  return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+inline int64_t DriverWallNs() {
+  using namespace std::chrono;
+  return duration_cast<nanoseconds>(system_clock::now().time_since_epoch()).count();
+}
+
+struct PointFrameTiming {
+  int64_t last_rx_wall_ns = 0;
+  int64_t last_rx_steady_ns = 0;
+  int64_t max_raw_wait_ns = 0;
+  int64_t assembled_ns = 0;
+  int64_t enqueued_ns = 0;
+  int64_t dequeued_ns = 0;
+  uint64_t last_point_ns = 0;
+  uint64_t dropped_frames = 0;
+  uint64_t dropped_raw_packets = 0;
+  uint32_t max_raw_depth = 0;
+  uint32_t frame_queue_depth = 0;
+  uint8_t timestamp_type = 0;
+};
+
 #pragma pack(1)
 
 typedef struct {
@@ -174,13 +201,14 @@ typedef struct {
   PointXyzlt* points;
 } PointPacket;
 
+#pragma pack()
+
 typedef struct {
   uint64_t base_time[kMaxSourceLidar] {};
   uint8_t lidar_num {};
   PointPacket lidar_point[kMaxSourceLidar] {};
+  PointFrameTiming timing[kMaxSourceLidar] {};
 } PointFrame;
-
-#pragma pack()
 
 typedef struct {
   LidarProtoType lidar_type;
@@ -188,6 +216,7 @@ typedef struct {
   uint64_t base_time;
   uint32_t points_num;
   std::vector<PointXyzlt> points;
+  PointFrameTiming timing;
 } StoragePacket;
 
 typedef struct {
@@ -200,6 +229,12 @@ typedef struct {
   uint64_t time_stamp;
   uint64_t point_interval;
   std::vector<uint8_t> raw_data;
+  int64_t received_wall_ns;
+  int64_t received_steady_ns;
+  int64_t dequeued_ns;
+  uint64_t dropped_raw_packets;
+  uint32_t queue_depth;
+  uint8_t timestamp_type;
 } RawPacket;
 
 typedef struct {

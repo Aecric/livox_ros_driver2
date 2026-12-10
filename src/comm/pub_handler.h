@@ -47,7 +47,7 @@ class LidarPubHandler {
 
   void PointCloudProcess(RawPacket& pkt);
   void SetLidarsExtParam(LidarExtParameter param);
-  void GetLidarPointClouds(std::vector<PointXyzlt>& points_clouds);
+  void GetLidarPointClouds(std::vector<PointXyzlt>& points_clouds, PointFrameTiming& timing);
 
   uint64_t GetRecentTimeStamp();
   uint32_t GetLidarPointCloudsSize();
@@ -59,6 +59,7 @@ class LidarPubHandler {
   void ProcessCartesianLowPoint(RawPacket & pkt);
   void ProcessSphericalPoint(RawPacket & pkt);
   std::vector<PointXyzlt> points_clouds_;
+  PointFrameTiming frame_timing_;
   ExtParameterDetailed extrinsic_ = {
     {0, 0, 0},
     {

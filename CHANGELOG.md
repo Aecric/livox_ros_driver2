@@ -1,7 +1,16 @@
 # Changelog
 
 All notable changes to this project will be documented in this file.
-## [Unreleased]
+## [1.2.6-rc4]
+### Added
+- ROS 2 VIR preset for MID360s with lidar IP `192.168.2.100` and host IP `192.168.2.10`.
+- `LivoxTiming` diagnostics for reception, framing, queueing, conversion, publication, and drops.
+
+### Changed
+- Publish PointCloud2 and CustomMsg on separate ROS 2 threads in CustomMsg mode. Retain one pending PointCloud2 frame per lidar.
+- Build and verify release packages before publishing. Use Debian's `~rc` version suffix for release candidates.
+
+## [1.2.6.3]
 ### Added
 - `rt_scheduling` / `rt_priority` parameters: promote the packet-processing and point cloud/IMU poll threads to `SCHED_FIFO`, so a CPU-contended host (e.g. sharing cores with another real-time process) cannot starve the driver indefinitely. Best-effort: falls back to the default scheduler with a warning if the required privilege is missing. Default: enabled, priority 60.
 - `max_queue_age_ms` parameter: bounds how far the raw packet queue may lag behind the newest packet before the oldest packets are dropped, turning unbounded publish-latency growth under CPU contention into a bounded, logged latency clamp. Default: 200ms.

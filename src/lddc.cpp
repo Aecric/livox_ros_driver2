@@ -170,27 +170,41 @@ void Lddc::PollingLidarPointCloudData(uint8_t index, LidarDevice *lidar) {
   while (!lds_->IsRequestExit() && !QueueIsEmpty(p_queue)) {
     // Pop once, publish to all active formats from the same packet
     StoragePacket pkg;
-    QueuePop(p_queue, &pkg);
+    const auto dequeue_start = DriverSteadyNs();
+    if (!QueuePop(p_queue, &pkg)) break;
+    pkg.timing.dequeued_ns = dequeue_start;
+    pkg.timing.frame_queue_depth = QueueUsedSize(p_queue);
     if (pkg.points_num == 0 || pkg.points.empty()) {
       continue;
     }
 
-    // ── Always publish PointCloud2 (SLAM-ready, on livox/pointcloud) ──
-    {
-      PointCloud2 cloud;
-      uint64_t timestamp = 0;
-      InitPointcloud2Msg(pkg, cloud, timestamp);
-      if (!cloud.data.empty()) {
-        PublishPointcloud2Data(index, timestamp, cloud);
+#ifdef BUILDING_ROS2
+    if (kOutputToRos == output_type_ && kLivoxCustomMsg == transfer_format_) {
+      if (!pointcloud_worker_) {
+        pointcloud_worker_ = std::make_unique<PointcloudPublishWorker<StoragePacket>>(
+            [this](uint8_t device, const StoragePacket& frame) {
+              try {
+                PublishPointcloudFrame(device, frame);
+              } catch (const std::exception& error) {
+                if (rclcpp::ok()) {
+                  DRIVER_ERROR(*cur_node_, "PointCloud2 publish failed: %s", error.what());
+                }
+              }
+            });
       }
+      // Both paths read the same immutable frame; no second point buffer copy.
+      const auto frame = std::make_shared<const StoragePacket>(std::move(pkg));
+      if (pointcloud_worker_->Submit(index, frame)) ++replaced_pointcloud_frames_[index];
+      PublishCustomFrame(index, *frame);
+      continue;
     }
+#endif
+
+    PublishPointcloudFrame(index, pkg);
 
     // ── Also publish the format-specific message ──
     if (kLivoxCustomMsg == transfer_format_) {
-      CustomMsg livox_msg;
-      InitCustomMsg(livox_msg, pkg, index);
-      FillPointsToCustomMsg(livox_msg, pkg);
-      PublishCustomPointData(livox_msg, index);
+      PublishCustomFrame(index, pkg);
     } else if (kPclPxyziMsg == transfer_format_) {
 #ifdef BUILDING_ROS1
       PointCloud cloud;
@@ -204,6 +218,69 @@ void Lddc::PollingLidarPointCloudData(uint8_t index, LidarDevice *lidar) {
   }
 }
 
+void Lddc::PublishCustomFrame(uint8_t index, const StoragePacket& pkg) {
+  const auto convert_start = DriverSteadyNs();
+  CustomMsg msg;
+  InitCustomMsg(msg, pkg, index);
+  FillPointsToCustomMsg(msg, pkg);
+  const auto publish_wall = DriverWallNs();
+  const auto publish_start = DriverSteadyNs();
+  PublishCustomPointData(msg, index);
+  ReportPointcloudTiming("lidar", index, pkg, convert_start, publish_start,
+                         DriverSteadyNs(), publish_wall, last_lidar_log_ns_);
+}
+
+void Lddc::PublishPointcloudFrame(uint8_t index, const StoragePacket& pkg) {
+  const auto convert_start = DriverSteadyNs();
+  PointCloud2 cloud;
+  uint64_t timestamp = 0;
+  InitPointcloud2Msg(pkg, cloud, timestamp);
+  if (!cloud.data.empty()) {
+    const auto publish_wall = DriverWallNs();
+    const auto publish_start = DriverSteadyNs();
+    PublishPointcloud2Data(index, timestamp, cloud);
+    ReportPointcloudTiming("pointcloud", index, pkg, convert_start, publish_start,
+                           DriverSteadyNs(), publish_wall, last_pointcloud_log_ns_);
+  }
+}
+
+void Lddc::ReportPointcloudTiming(const char* topic, uint8_t index, const StoragePacket& pkg,
+                                int64_t convert_start, int64_t publish_start, int64_t publish_end,
+                                int64_t publish_wall, int64_t& last_log_ns) {
+  const auto& t = pkg.timing;
+  if (output_type_ != kOutputToRos || t.last_rx_steady_ns == 0) return;
+  const auto raw_to_frame = t.assembled_ns - t.last_rx_steady_ns;
+  const auto frame_queue = t.dequeued_ns - t.enqueued_ns;
+  const auto publish = publish_end - publish_start;
+  const auto last_point_to_rx = t.last_rx_wall_ns - static_cast<int64_t>(t.last_point_ns);
+  const auto last_point_to_publish = publish_wall - static_cast<int64_t>(t.last_point_ns);
+  const bool slow = publish_end - t.last_rx_steady_ns >= 100000000 ||
+                    publish >= 20000000 || last_point_to_publish >= 100000000;
+  if (publish_end - last_log_ns < (slow ? 250000000LL : 10000000000LL)) return;
+  last_log_ns = publish_end;
+
+  int64_t replaced = -1;
+#ifdef BUILDING_ROS2
+  // Only the lidar publisher owns the replacement counter.
+  if (&last_log_ns == &last_lidar_log_ns_) replaced = replaced_pointcloud_frames_[index];
+#endif
+  DRIVER_INFO(*cur_node_,
+      "[LivoxTiming] topic=%s device=%u base_ns=%" PRIu64 " last_point_ns=%" PRIu64
+      " stamp_type=%u last_rx_wall_ns=%" PRId64 " publish_start_wall_ns=%" PRId64
+      " last_point_to_rx_ms=%.1f last_point_to_publish_ms=%.1f raw_wait_max_ms=%.1f"
+      " raw_depth_max=%u rx_to_assembled_ms=%.1f"
+      " assemble_to_enqueue_ms=%.1f frame_queue_ms=%.1f queued_after_pop=%u"
+      " dispatch_wait_ms=%.1f convert_ms=%.1f publish_ms=%.1f"
+      " raw_drops_total=%" PRIu64 " frame_drops_total=%" PRIu64 " pointcloud_replaced_total=%" PRId64,
+      topic, static_cast<unsigned>(index), pkg.base_time, t.last_point_ns,
+      static_cast<unsigned>(t.timestamp_type), t.last_rx_wall_ns, publish_wall,
+      last_point_to_rx / 1e6, last_point_to_publish / 1e6, t.max_raw_wait_ns / 1e6,
+      t.max_raw_depth, raw_to_frame / 1e6,
+      (t.enqueued_ns - t.assembled_ns) / 1e6, frame_queue / 1e6, t.frame_queue_depth,
+      (convert_start - t.dequeued_ns) / 1e6, (publish_start - convert_start) / 1e6, publish / 1e6,
+      t.dropped_raw_packets, t.dropped_frames, replaced);
+}
+
 void Lddc::PollingLidarImuData(uint8_t index, LidarDevice *lidar) {
   LidarImuDataQueue& p_queue = lidar->imu_data;
   while (!lds_->IsRequestExit() && !p_queue.Empty()) {
@@ -212,6 +289,10 @@ void Lddc::PollingLidarImuData(uint8_t index, LidarDevice *lidar) {
 }
 
 void Lddc::PrepareExit(void) {
+#ifdef BUILDING_ROS2
+  // The driver has joined the producer before the Lddc destructor gets here.
+  pointcloud_worker_.reset();
+#endif
 #ifdef BUILDING_ROS1
   if (bag_) {
     DRIVER_INFO(*cur_node_, "Waiting to save the bag file!");
