@@ -22,7 +22,7 @@ max_queue_age_ms = 200 # drop oldest raw packets once queue lags this far behind
 
 cur_path = os.path.split(os.path.realpath(__file__))[0] + '/'
 cur_config_path = cur_path + '../config'
-user_config_path = os.path.join(cur_config_path, 'MID360_config.json')
+user_config_path = os.path.join(cur_config_path, 'MID360_VIR_config.json')
 ################### user configure parameters for ros2 end #####################
 
 livox_ros2_params = [
