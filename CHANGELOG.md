@@ -1,6 +1,16 @@
 # Changelog
 
 All notable changes to this project will be documented in this file.
+## [1.2.8]
+### Added
+- Support Mid-360L Lidar.
+
+## [1.2.7]
+### Added
+- Support Avia2 Lidar.
+### Fixed
+- Fix the issue that no point cloud is published when all config items are omitted.
+
 ## [1.2.6-rc4]
 ### Added
 - ROS 2 VIR preset for MID360s with lidar IP `192.168.2.100` and host IP `192.168.2.10`.
