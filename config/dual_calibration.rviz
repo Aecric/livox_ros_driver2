@@ -1,0 +1,81 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Metres
+      Enabled: true
+      Cell Size: 1
+      Plane Cell Count: 20
+      Color: 92; 110; 126
+      Alpha: 0.35
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Primary
+      Enabled: true
+      Topic:
+        Value: /livox_calibration/primary
+      Position Transformer: XYZ
+      Color Transformer: FlatColor
+      Color: 29; 221; 171
+      Style: Points
+      Size (Pixels): 3
+      Decay Time: 0
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Secondary
+      Enabled: true
+      Topic:
+        Value: /livox_calibration/secondary
+      Position Transformer: XYZ
+      Color Transformer: FlatColor
+      Color: 255; 101; 92
+      Style: Points
+      Size (Pixels): 3
+      Decay Time: 0
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Initial pose
+      Enabled: false
+      Topic:
+        Value: /livox_calibration/initial
+      Position Transformer: XYZ
+      Color Transformer: FlatColor
+      Color: 255; 202; 74
+      Style: Points
+      Size (Pixels): 3
+      Decay Time: 0
+    - Class: rviz_default_plugins/Axes
+      Name: Primary axes
+      Enabled: true
+      Reference Frame: livox_frame
+      Length: 0.55
+      Radius: 0.025
+    - Class: rviz_default_plugins/Axes
+      Name: Secondary axes
+      Enabled: true
+      Reference Frame: livox_calibration_secondary
+      Length: 0.55
+      Radius: 0.025
+  Enabled: true
+  Global Options:
+    Background Color: 18; 25; 34
+    Fixed Frame: livox_frame
+    Frame Rate: 30
+  Name: root
+  Tools:
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Select
+    - Class: rviz_default_plugins/Measure
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 13
+      Focal Point:
+        X: 0
+        Y: 0
+        Z: 0
+      Pitch: 0.6
+      Yaw: 0.8
+Window Geometry:
+  Height: 820
+  Width: 1280

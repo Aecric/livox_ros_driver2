@@ -139,10 +139,7 @@ def exercise(node, targets, senders, mode):
     print('Received', dict(seen))
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--mode', choices=['default', 'custom', 'off'], default='default')
-    mode = parser.parse_args().mode
+def simulated_network():
     interfaces = json.loads(subprocess.check_output(['ip', '-j', 'link', 'show']))
     if len(interfaces) != 1 or interfaces[0]['ifname'] != 'lo' or 'UP' in interfaces[0]['flags']:
         raise SystemExit('Run with unshare -Urn in an empty network namespace.')
@@ -158,6 +155,14 @@ def main():
         ip('addr', 'add', lidar + '/32', 'dev', 'lo')
         targets[udp(lidar, 56100)] = (host, i)
         senders.append((udp(lidar, 56300), udp(lidar, 56400), host, i, i))
+    return targets, senders
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--mode', choices=['default', 'custom', 'off'], default='default')
+    mode = parser.parse_args().mode
+    targets, senders = simulated_network()
     extra = '192.168.1.99'
     ip('addr', 'add', extra + '/32', 'dev', 'lo')
     senders.append((udp(extra, 56300), udp(extra, 56400), '192.168.1.10', 2, 99))

@@ -116,6 +116,75 @@ ros2 launch livox_ros_driver2 msg_MID360_MID360l_VIR_launch.py \
   time base. The primary IMU publishes on `/livox/imu` and the secondary IMU
   keeps its per-IP topic. Restart the driver after editing the JSON.
 
+#### Online dual-lidar calibration (ROS 2)
+
+This tool estimates the secondary pose in the primary frame from live data.
+It refines the mounting estimate in `pointcloud_merge.secondary_to_primary`.
+Start with measured offsets and approximate angles. Keep both device extrinsics
+at zero. The tool rejects corrections over 0.5 m or 10 degrees. Smaller initial
+errors can also lead to a wrong local minimum in repetitive scenes.
+
+1. Park the rig where **both** sensors see several surfaces, such as two
+   non-parallel walls and a floor or ceiling. Keep the rig stationary throughout
+   the measurement. Avoid moving traffic and large reflective surfaces.
+2. Stop the normal driver before starting calibration. For a source build,
+   install the runtime dependencies including `python3-numpy`, `python3-scipy`
+   and `ros-$ROS_DISTRO-std-srvs`, then source the workspace in each terminal.
+   RViz is optional. Run the following command from the repository root.
+
+```sh
+ros2 launch livox_ros_driver2 calibrate_dual_lidar.launch.py rviz:=true
+```
+
+The default input [`config/dual_calibration.json`](config/dual_calibration.json)
+contains the fixed IPs and initial pose with merging disabled. Edit this file
+to match your installation. The launch looks for the checkout above the working
+directory or the launch file, then falls back to the packaged config. An explicit
+`user_config_path` with merging enabled is used through a temporary raw copy.
+Use `start_driver:=false` if both
+raw `/livox/pointcloud_<ip_with_underscores>` topics are already available.
+Omit `rviz:=true` on a headless host. The defaults `min_range_m:=1.0` and
+`max_range_m:=15.0` exclude nearby hardware and distant returns.
+
+3. Check the terminal or `ros2 topic echo /livox_calibration/status`. In RViz,
+   green is primary, red is transformed secondary. Toggle **Initial pose** for
+   the original secondary estimate in yellow. Check alignment at both near and
+   distant edges. The preview axes use `/livox_calibration/tf` only.
+
+| State | Meaning |
+| --- | --- |
+| `WAITING` | Check both per-IP topics and `max_sync_diff_ms` in the JSON. |
+| `COLLECTING` | Collecting independent estimates. Keep still. |
+| `REJECTED` | See the reason in the status message. Check initial pose, overlap and scene geometry. |
+| `READY` | Three consecutive estimates agree within 2 cm and 0.2 degrees. Verify the overlay before saving. |
+
+Each window contains ten scan pairs. The solver fits a robust two-scale
+point-to-plane ICP transform using six pairs and tests it on the remaining
+four. The status reports the latest window's fraction of secondary returns
+matched within 12 cm (`overlap`) and point-to-plane error in millimetres
+(`plane_rmse_mm`) alongside the initial values. These measure local fit.
+Check repeatability in another scene to assess the physical calibration.
+
+4. While the scans are live and the status is `READY`, save the mean pose
+   from a second terminal. The default output is `config/livox_dual_calibrated.json`
+   in the checkout, or under the working directory for a standalone package.
+   Pass `output_path:=/path/to/new.json` to choose a different file.
+   Saving creates a complete JSON with merging enabled and never overwrites a
+   file. A rejected window or a two-second data timeout invalidates the result.
+
+```sh
+ros2 service call /livox_calibration/save std_srvs/srv/Trigger '{}'
+```
+
+To discard the current estimates and start again, call
+`ros2 service call /livox_calibration/reset std_srvs/srv/Trigger '{}'`.
+After a successful save, stop calibration with Ctrl+C and start normal operation.
+
+```sh
+ros2 launch livox_ros_driver2 msg_MID360_MID360l_VIR_launch.py \
+  user_config_path:="$PWD/config/livox_dual_calibrated.json"
+```
+
 ### 2.3 Build the Livox ROS Driver 2:
 
 #### For ROS (take Noetic as an example):
