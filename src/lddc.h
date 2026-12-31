@@ -93,6 +93,7 @@ class Lddc final {
   uint8_t IsMultiTopic(void) { return use_multi_topic_; }
   void SetRosNode(livox_ros::DriverNode *node) { cur_node_ = node; }
 #ifdef BUILDING_ROS2
+  void SetMergedPrimary(uint32_t handle) { merged_primary_ = handle; }
   // Select reliability QoS per topic. false = reliable, true = best_effort.
   void SetPublisherQos(bool lidar, bool pointcloud, bool imu) {
     qos_lidar_best_effort_ = lidar;
@@ -158,6 +159,7 @@ class Lddc final {
   uint8_t transfer_format_;
   uint8_t use_multi_topic_;
 #ifdef BUILDING_ROS2
+  uint32_t merged_primary_ = 0;  // Zero keeps the original multi_topic behavior.
   std::unique_ptr<PointcloudPublishWorker<StoragePacket>> pointcloud_worker_;
   bool qos_lidar_best_effort_ = true;       // /livox/lidar
   bool qos_pointcloud_best_effort_ = true;  // /livox/pointcloud

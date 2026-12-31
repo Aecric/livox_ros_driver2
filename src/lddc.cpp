@@ -254,9 +254,12 @@ void Lddc::ReportPointcloudTiming(const char* topic, uint8_t index, const Storag
   const auto publish = publish_end - publish_start;
   const auto last_point_to_rx = t.last_rx_wall_ns - static_cast<int64_t>(t.last_point_ns);
   const auto last_point_to_publish = publish_wall - static_cast<int64_t>(t.last_point_ns);
-  const bool slow = publish_end - t.last_rx_steady_ns >= 100000000 ||
-                    publish >= 20000000 || last_point_to_publish >= 100000000;
-  if (publish_end - last_log_ns < (slow ? 250000000LL : 10000000000LL)) return;
+  constexpr int64_t kDelayThresholdNs = 40 * 1000000LL;
+  constexpr int64_t kSlowLogIntervalNs = 250 * 1000000LL;
+  constexpr int64_t kNormalLogIntervalNs = 10 * 1000000000LL;
+  const auto interval_ns = last_point_to_publish > kDelayThresholdNs
+                               ? kSlowLogIntervalNs : kNormalLogIntervalNs;
+  if (publish_end - last_log_ns < interval_ns) return;
   last_log_ns = publish_end;
 
   int64_t replaced = -1;
@@ -523,6 +526,7 @@ void Lddc::InitCustomMsg(CustomMsg& livox_msg, const StoragePacket& pkg, uint8_t
 void Lddc::FillPointsToCustomMsg(CustomMsg& livox_msg, const StoragePacket& pkg) {
   uint32_t points_num = pkg.points_num;
   const std::vector<PointXyzlt>& points = pkg.points;
+  livox_msg.points.reserve(points_num);
   for (uint32_t i = 0; i < points_num; ++i) {
     CustomPoint point;
     point.x = points[i].x;
@@ -822,7 +826,7 @@ PublisherPtr Lddc::GetCurrentImuPublisher(uint8_t handle) {
 #elif defined BUILDING_ROS2
 std::shared_ptr<rclcpp::PublisherBase> Lddc::GetCurrentPublisher(uint8_t handle) {
   uint32_t queue_size = kMinEthPacketQueueSize;
-  if (use_multi_topic_) {
+  if (use_multi_topic_ && !merged_primary_) {
     if (!private_pub_[handle]) {
       char name_str[48];
       memset(name_str, 0, sizeof(name_str));
@@ -838,7 +842,7 @@ std::shared_ptr<rclcpp::PublisherBase> Lddc::GetCurrentPublisher(uint8_t handle)
   } else {
     if (!global_pub_) {
       std::string topic_name("livox/lidar");
-      queue_size = queue_size * 8; // shared queue size is 256, for all lidars
+      queue_size = merged_primary_ ? 10 : queue_size * 8;
       global_pub_ = CreatePublisher(transfer_format_, topic_name, queue_size, qos_lidar_best_effort_);
     }
     return global_pub_;
@@ -847,7 +851,7 @@ std::shared_ptr<rclcpp::PublisherBase> Lddc::GetCurrentPublisher(uint8_t handle)
 
 std::shared_ptr<rclcpp::PublisherBase> Lddc::GetCurrentPc2Publisher(uint8_t handle) {
   uint32_t queue_size = kMinEthPacketQueueSize;
-  if (use_multi_topic_) {
+  if (use_multi_topic_ && !merged_primary_) {
     if (!pc2_private_pub_[handle]) {
       char name_str[48];
       memset(name_str, 0, sizeof(name_str));
@@ -863,7 +867,7 @@ std::shared_ptr<rclcpp::PublisherBase> Lddc::GetCurrentPc2Publisher(uint8_t hand
   } else {
     if (!pc2_global_pub_) {
       std::string topic_name("livox/pointcloud");
-      queue_size = queue_size * 8;
+      queue_size = merged_primary_ ? 5 : queue_size * 8;
       pc2_global_pub_ = CreatePublisher(kPointCloud2Msg, topic_name, queue_size, qos_pointcloud_best_effort_);
     }
     return pc2_global_pub_;
@@ -872,7 +876,8 @@ std::shared_ptr<rclcpp::PublisherBase> Lddc::GetCurrentPc2Publisher(uint8_t hand
 
 std::shared_ptr<rclcpp::PublisherBase> Lddc::GetCurrentImuPublisher(uint8_t handle) {
   uint32_t queue_size = kMinEthPacketQueueSize;
-  if (use_multi_topic_) {
+  // Never interleave two independent IMUs on the primary SLAM topic.
+  if (merged_primary_ ? lds_->lidars_[handle].handle != merged_primary_ : use_multi_topic_) {
     if (!private_imu_pub_[handle]) {
       char name_str[48];
       memset(name_str, 0, sizeof(name_str));
@@ -888,7 +893,7 @@ std::shared_ptr<rclcpp::PublisherBase> Lddc::GetCurrentImuPublisher(uint8_t hand
   } else {
     if (!global_imu_pub_) {
       std::string topic_name("livox/imu");
-      queue_size = queue_size * 8; // shared queue size is 256, for all lidars
+      queue_size = merged_primary_ ? queue_size * 2 : queue_size * 8;
       global_imu_pub_ = CreatePublisher(kLivoxImuMsg, topic_name, queue_size, qos_imu_best_effort_);
     }
     return global_imu_pub_;

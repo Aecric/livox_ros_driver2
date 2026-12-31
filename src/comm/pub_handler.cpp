@@ -215,7 +215,18 @@ void PubHandler::OnLivoxLidarPointCloudCallback(uint32_t handle, const uint8_t d
 }
 
 void PubHandler::PublishPointCloud() {
-  //publish point
+#ifdef BUILDING_ROS2
+  if (merger_) {
+    const int64_t now = DriverSteadyNs();
+    // Unsynchronized sensors may be delivered together, PTP sensors separately.
+    // Stage the entire batch before deciding whether to fall back to one lidar.
+    for (uint8_t i = 0; i < frame_.lidar_num; ++i) {
+      const uint32_t handle = frame_.lidar_point[i].handle;
+      merger_->Add(handle, points_.at(handle), frame_.timing[i], now);
+    }
+    if (!merger_->Take(now, frame_)) return;
+  }
+#endif
   if (points_callback_) {
     points_callback_(&frame_, pub_client_data_);
   }
@@ -474,6 +485,10 @@ void LidarPubHandler::ProcessCartesianHighPoint(RawPacket & pkt) {
 
 void LidarPubHandler::ProcessCartesianLowPoint(RawPacket & pkt) {
   LivoxLidarCartesianLowRawPoint* raw = (LivoxLidarCartesianLowRawPoint*)pkt.raw_data.data();
+  // Low resolution raw coordinates are centimetres, calibration is in millimetres.
+  const float tx = extrinsic_.trans[0] / 10.0f;
+  const float ty = extrinsic_.trans[1] / 10.0f;
+  const float tz = extrinsic_.trans[2] / 10.0f;
   PointXyzlt point = {};
   for (uint32_t i = 0; i < pkt.point_num; i++) {
     if (pkt.extrinsic_enable) {
@@ -483,13 +498,13 @@ void LidarPubHandler::ProcessCartesianLowPoint(RawPacket & pkt) {
     } else {
       point.x = (raw[i].x * extrinsic_.rotation[0][0] +
                 raw[i].y * extrinsic_.rotation[0][1] +
-                raw[i].z * extrinsic_.rotation[0][2] + extrinsic_.trans[0]) / 100.0;
+                raw[i].z * extrinsic_.rotation[0][2] + tx) / 100.0;
       point.y = (raw[i].x* extrinsic_.rotation[1][0] +
                 raw[i].y * extrinsic_.rotation[1][1] +
-                raw[i].z * extrinsic_.rotation[1][2] + extrinsic_.trans[1]) / 100.0;
+                raw[i].z * extrinsic_.rotation[1][2] + ty) / 100.0;
       point.z = (raw[i].x * extrinsic_.rotation[2][0] +
                 raw[i].y * extrinsic_.rotation[2][1] +
-                raw[i].z * extrinsic_.rotation[2][2] + extrinsic_.trans[2]) / 100.0;
+                raw[i].z * extrinsic_.rotation[2][2] + tz) / 100.0;
     }
     point.intensity = raw[i].reflectivity;
     point.line = i % pkt.line_num;

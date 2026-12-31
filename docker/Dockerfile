@@ -124,11 +124,16 @@ RUN rosdep init 2>/dev/null || true && \
 RUN git clone --depth=1 --branch ${LIVOX_SDK2_REF} \
         https://github.com/Livox-SDK/Livox-SDK2.git /tmp/Livox-SDK2
 
+COPY patches/livox-sdk2-fixed-ip.patch /tmp/
+RUN git -C /tmp/Livox-SDK2 apply /tmp/livox-sdk2-fixed-ip.patch
+
 # Livox-SDK2 在新编译器(>=gcc-13 / Noble)下有 transitive-include 退化问题:
 #   - std::uint8_t / uint16_t 找不到 (新版 libstdc++ 不再隐式引入 <cstdint>)
 #   - vendored spdlog/fmt 触发 -Wc++20-compat 等 noise
 # 用 -include cstdint 全局补上头文件; -w/-Wno-error 把 vendor 代码先编过去.
+# Keep the SDK's bundled spdlog separate from the ROS logger.
 RUN cmake -S /tmp/Livox-SDK2 -B /tmp/Livox-SDK2/build \
+        -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-Bsymbolic" \
         -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_CXX_STANDARD=17 \

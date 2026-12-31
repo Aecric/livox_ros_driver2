@@ -59,6 +59,63 @@ git clone https://github.com/Livox-SDK/livox_ros_driver2.git ws_livox/src/livox_
 
   Please follow the guidance of installation in the [Livox-SDK2/README.md](https://github.com/Livox-SDK/Livox-SDK2/blob/master/README.md)
 
+#### ROS 2 with MID360 and Mid360L on separate network interfaces
+
+For fixed IPs, place the official SDK source next to this package before building.
+The ROS 2 build applies the fixed-IP patch to a private copy in the build directory.
+It leaves the SDK checkout and system libraries unchanged.
+
+```sh
+git clone https://github.com/Livox-SDK/Livox-SDK2.git ../Livox-SDK2
+git -C ../Livox-SDK2 checkout c0796f04c143143899c87a773d9f6b7136453c0b
+```
+
+You can also pass `-DLIVOX_SDK2_SOURCE_DIR=/path/to/Livox-SDK2` to CMake.
+The Docker package build applies the same patch. A stock SDK alone supports the
+original launch files, but the driver rejects fixed-IP mode with that SDK.
+
+After building and sourcing the workspace, run
+
+```sh
+ros2 launch livox_ros_driver2 msg_MID360_MID360l_VIR_launch.py
+```
+
+This file starts one driver. The default configuration is
+[`mixed_MID360_MID360l_VIR_config.json`](config/mixed_MID360_MID360l_VIR_config.json).
+Configure both local interface addresses before starting. Each `host_net_info`
+entry pairs a local `host_ip` with a list of `lidar_ip` addresses. These must
+match `lidar_configs[].ip` exactly. With `lidar_summary_info.explicit_ip_only`
+enabled, the driver configures each device by unicast, retries unacknowledged
+network settings once per second, and skips UDP discovery on port 56000.
+
+#### In-driver point cloud merging
+
+The ROS 2 dual-lidar configuration enables `pointcloud_merge.enabled`. Omit
+the section or set `enabled` to `false` for independent per-IP point clouds
+with this launch file. To load an edited JSON file at startup without rebuilding,
+run the following from the package directory.
+
+```sh
+ros2 launch livox_ros_driver2 msg_MID360_MID360l_VIR_launch.py \
+  user_config_path:="$PWD/config/mixed_MID360_MID360l_VIR_config.json"
+```
+
+- Set `primary_ip` and `secondary_ip` to the two fixed lidar IPs. The primary
+  lidar defines the output frame. Device list order does not affect the transform.
+- Set `secondary_to_primary` to the secondary pose in the primary frame.
+  Translation fields `x_m`, `y_m`, `z_m` use metres. Rotation fields
+  `roll_deg`, `pitch_deg`, `yaw_deg` use degrees. The driver computes
+  `p_primary = Rz(yaw) Ry(pitch) Rx(roll) p_secondary + translation` while
+  decoding. Leave both device `extrinsic_parameter` entries at zero.
+- `max_sync_diff_ms` limits the difference between scan start times (default 80 ms).
+  An unmatched older scan is discarded. If a device stops sending scans for
+  `fallback_timeout_ms` (default 500 ms), the remaining device continues in
+  primary coordinates. Set the timeout to 0 to require pairs.
+- The driver merges by absolute point time before queuing a single frame.
+  `/livox/lidar` (CustomMsg) and `/livox/pointcloud` (PointCloud2) share its
+  time base. The primary IMU publishes on `/livox/imu` and the secondary IMU
+  keeps its per-IP topic. Restart the driver after editing the JSON.
+
 ### 2.3 Build the Livox ROS Driver 2:
 
 #### For ROS (take Noetic as an example):

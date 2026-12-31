@@ -131,8 +131,25 @@ typedef enum {
   kExtrinsicParameterFromXml
 } ExtrinsicParameterType;
 
+// Software calibration keeps fractional millimetres, unlike the SDK install command.
+struct CloudExtrinsic {
+  float roll = 0, pitch = 0, yaw = 0;  // degrees
+  float x = 0, y = 0, z = 0;          // millimetres
+};
+
+struct PointcloudMergeConfig {
+  bool enabled = false;
+  uint32_t primary = 0;
+  uint32_t secondary = 0;
+  uint64_t max_sync_diff_ns = 80000000;
+  int64_t fallback_timeout_ns = 500000000;
+  CloudExtrinsic secondary_to_primary;
+};
+
 typedef struct {
- uint8_t lidar_type {};
+  uint8_t lidar_type {};
+  bool explicit_ip_only = false;
+  PointcloudMergeConfig merge;
 } LidarSummaryInfo;
 
 /** 8bytes stamp to uint64_t stamp */
@@ -267,7 +284,7 @@ typedef struct {
 typedef struct {
   LidarProtoType lidar_type;
   uint32_t handle;
-  ExtParameter param;
+  CloudExtrinsic param;
 } LidarExtParameter;
 
 /** Configuration in json config file for livox lidar */

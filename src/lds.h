@@ -27,6 +27,7 @@
 #ifndef LIVOX_ROS_DRIVER_LDS_H_
 #define LIVOX_ROS_DRIVER_LDS_H_
 
+#include <atomic>
 #include <map>
 
 #include "comm/semaphore.h"
@@ -61,6 +62,7 @@ class Lds {
   void CleanRequestExit() { request_exit_ = false; }
   bool IsRequestExit() { return request_exit_; }
   virtual void PrepareExit(void);
+  virtual bool UsesDiscovery() const { return false; }
 
   // get publishing frequency
   double GetLdsFrequency() { return publish_freq_; }
@@ -76,7 +78,7 @@ class Lds {
   double publish_freq_;
   uint8_t data_src_;
  private:
-  volatile bool request_exit_;
+  std::atomic<bool> request_exit_;
 };
 
 }  // namespace livox_ros

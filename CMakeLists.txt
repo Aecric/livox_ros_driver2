@@ -228,13 +228,7 @@ else(ROS_EDITION STREQUAL "ROS2")
     LIBRARY_NAME ${PROJECT_NAME}
   )
 
-  ## make sure the livox_lidar_sdk_shared library is installed
-  find_library(LIVOX_LIDAR_SDK_LIBRARY liblivox_lidar_sdk_shared.so /usr/local/lib REQUIRED)
-
-  ##
-  find_path(LIVOX_LIDAR_SDK_INCLUDE_DIR
-    NAMES "livox_lidar_api.h" "livox_lidar_def.h"
-    REQUIRED)
+  include(cmake/livox_sdk2.cmake)
 
   ## PCL library
   link_directories(${PCL_LIBRARY_DIRS})
@@ -253,6 +247,7 @@ else(ROS_EDITION STREQUAL "ROS2")
     src/comm/semaphore.cpp
     src/comm/lidar_imu_data_queue.cpp
     src/comm/cache_index.cpp
+    src/comm/pointcloud_merger.cpp
     src/comm/pub_handler.cpp
 
     src/parse_cfg_file/parse_cfg_file.cpp
@@ -262,7 +257,7 @@ else(ROS_EDITION STREQUAL "ROS2")
     src/call_back/livox_lidar_callback.cpp
   )
 
-  target_include_directories(${PROJECT_NAME} PRIVATE ${livox_sdk_INCLUDE_DIRS})
+  target_include_directories(${PROJECT_NAME} BEFORE PRIVATE ${LIVOX_LIDAR_SDK_INCLUDE_DIR})
 
   # get include directories of custom msg headers
   set(LIVOX_INTERFACE_TARGET "")
@@ -280,7 +275,6 @@ else(ROS_EDITION STREQUAL "ROS2")
   # include file direcotry
   target_include_directories(${PROJECT_NAME} PUBLIC
     ${PCL_INCLUDE_DIRS}
-    ${LIVOX_LIDAR_SDK_INCLUDE_DIR}
     ${LIVOX_INTERFACES_INCLUDE_DIRECTORIES}   # for custom msgs
     3rdparty
     src

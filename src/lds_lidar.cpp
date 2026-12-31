@@ -63,7 +63,6 @@ LdsLidar *g_lds_ldiar = nullptr;
 /** Lds lidar function -------------------------------------------------------*/
 LdsLidar::LdsLidar(double publish_freq)
     : Lds(publish_freq, kSourceRawLidar), 
-      auto_connect_mode_(true),
       whitelist_count_(0),
       is_initialized_(false) {
   memset(broadcast_code_whitelist_, 0, sizeof(broadcast_code_whitelist_));
@@ -136,10 +135,23 @@ bool LdsLidar::InitLivoxLidar() {
   std::vector<UserLivoxLidarConfig> user_configs;
   if (!parser.Parse(user_configs)) {
     std::cout << "failed to parse user-defined config" << std::endl;
+    if (lidar_summary_info_.explicit_ip_only) return false;
   }
 
-  // SDK initialization
-  if (!LivoxLidarSdkInit(path_.c_str())) {
+  bool initialized = false;
+  if (lidar_summary_info_.explicit_ip_only) {
+#ifdef LIVOX_SDK_FIXED_IP
+    std::cout << "Using configured lidar IPs only, discovery disabled." << std::endl;
+    initialized = LivoxLidarSdkInitFixedIps(path_.c_str());
+#else
+    std::cerr << "Fixed-IP mode requires the Livox-SDK2 patch. Rebuild with "
+                 "-DLIVOX_SDK2_SOURCE_DIR=/path/to/Livox-SDK2." << std::endl;
+    return false;
+#endif
+  } else {
+    initialized = LivoxLidarSdkInit(path_.c_str());
+  }
+  if (!initialized) {
     std::cout << "Failed to init livox lidar sdk." << std::endl;
     return false;
   }
@@ -156,25 +168,26 @@ bool LdsLidar::InitLivoxLidar() {
     p_lidar->lidar_type = kLivoxLidarType;
     p_lidar->livox_config = config;
     p_lidar->handle = config.handle;
+    // A configured sensor may already be streaming while its unicast ACK is pending.
+    // Drain those packets immediately instead of replaying a backlog after a retry.
+    if (lidar_summary_info_.explicit_ip_only) {
+      p_lidar->connect_state = kConnectStateSampling;
+    }
 
     LidarExtParameter lidar_param;
     lidar_param.handle = config.handle;
     lidar_param.lidar_type = kLivoxLidarType;
-    if (config.pcl_data_type == kLivoxLidarCartesianCoordinateLowData) {
-      // temporary resolution
-      lidar_param.param.roll  = config.extrinsic_param.roll;
-      lidar_param.param.pitch = config.extrinsic_param.pitch;
-      lidar_param.param.yaw   = config.extrinsic_param.yaw;
-      lidar_param.param.x     = config.extrinsic_param.x / 10;
-      lidar_param.param.y     = config.extrinsic_param.y / 10;
-      lidar_param.param.z     = config.extrinsic_param.z / 10;
+    if (MergeConfig().enabled && config.handle == MergeConfig().secondary) {
+      // This software-only transform never goes into the SDK's install attitude.
+      lidar_param.param = MergeConfig().secondary_to_primary;
     } else {
-      lidar_param.param.roll  = config.extrinsic_param.roll;
-      lidar_param.param.pitch = config.extrinsic_param.pitch;
-      lidar_param.param.yaw   = config.extrinsic_param.yaw;
-      lidar_param.param.x     = config.extrinsic_param.x;
-      lidar_param.param.y     = config.extrinsic_param.y;
-      lidar_param.param.z     = config.extrinsic_param.z;
+      const auto& pose = config.extrinsic_param;
+      lidar_param.param.roll = pose.roll;
+      lidar_param.param.pitch = pose.pitch;
+      lidar_param.param.yaw = pose.yaw;
+      lidar_param.param.x = pose.x;
+      lidar_param.param.y = pose.y;
+      lidar_param.param.z = pose.z;
     }
     pub_handler().AddLidarsExtParam(lidar_param);
   }
@@ -193,12 +206,16 @@ void LdsLidar::SetLidarPubHandle() {
   pub_handler().SetQueueAgeLimit(max_queue_age_ms_);
   pub_handler().SetRealtimeScheduling(rt_scheduling_, rt_priority_);
 
+#ifdef BUILDING_ROS2
+  pub_handler().SetPointcloudMerge(MergeConfig());
+#endif
   double publish_freq = Lds::GetLdsFrequency();
   pub_handler().SetPointCloudConfig(publish_freq);
 }
 
 bool LdsLidar::LivoxLidarStart() {
-  return true;
+  // Arm unicast configuration only once the device cache and all callbacks are ready.
+  return !lidar_summary_info_.explicit_ip_only || LivoxLidarSdkStart();
 }
 
 int LdsLidar::DeInitLdsLidar(void) {

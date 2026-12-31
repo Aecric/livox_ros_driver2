@@ -1,0 +1,276 @@
+diff --git a/include/livox_lidar_api.h b/include/livox_lidar_api.h
+index e5a1001..ed86f51 100644
+--- a/include/livox_lidar_api.h
++++ b/include/livox_lidar_api.h
+@@ -45,6 +45,10 @@ void GetLivoxLidarSdkVer(LivoxLidarSdkVer *version);
+  */
+ bool LivoxLidarSdkInit(const char* path, const char* host_ip = "", const LivoxLidarLoggerCfgInfo* log_cfg_info = nullptr);
+ 
++// Fixed-IP mode for MID360 / Mid360L. Register callbacks, then call LivoxLidarSdkStart.
++#define LIVOX_SDK_FIXED_IP 1
++bool LivoxLidarSdkInitFixedIps(const char* path);
++
+ /**
+  * Start the device scanning routine which runs on a separate thread.
+  * @return true if successfully started, otherwise false.
+diff --git a/sdk_core/comm/define.h b/sdk_core/comm/define.h
+index 01b1c2a..be8eed3 100644
+--- a/sdk_core/comm/define.h
++++ b/sdk_core/comm/define.h
+@@ -85,6 +85,7 @@ typedef struct {
+ 
+ typedef struct {
+   bool master_sdk;
++  bool fixed_ips = false;
+ } LivoxLidarSdkFrameworkCfg;
+ 
+ typedef enum {
+diff --git a/sdk_core/command_handler/general_command_handler.cpp b/sdk_core/command_handler/general_command_handler.cpp
+index b99c5c9..48ce2e0 100644
+--- a/sdk_core/command_handler/general_command_handler.cpp
++++ b/sdk_core/command_handler/general_command_handler.cpp
+@@ -90,6 +90,21 @@ bool GeneralCommandHandler::Init(std::shared_ptr<std::vector<LivoxLidarCfg>>& cu
+     lidars_command_handler_[kLivoxLidarTypeMid360l].reset(new Mid360lCommandHandler(device_manager_));
+   }
+   AddDetectedLidar(custom_lidars_cfg_ptr);
++  if (device_manager_->sdk_framework_cfg_ptr_->fixed_ips) {
++    // Seed the same command routing and callback state normally learned from discovery.
++    for (const auto& entry : custom_lidars_cfg_map_) {
++      const auto& cfg = entry.second;
++      CreateCommandHandler(cfg.device_type);
++      device_dev_type_[entry.first] = cfg.device_type;
++      auto& device = devices_[entry.first];
++      device.lidar_ip = cfg.lidar_net_info.lidar_ipaddr;
++      device.dev_type = cfg.device_type;
++      device.is_get_loader_mode = false;
++      device.is_loader_mode = false;
++      device.is_update_cfg = false;
++      device.is_callback = false;
++    }
++  }
+   return true;
+ }
+ 
+@@ -106,6 +121,7 @@ void GeneralCommandHandler::AddDetectedLidar(const std::shared_ptr<std::vector<L
+ void GeneralCommandHandler::Destory() {
+   device_manager_ = nullptr;
+   comm_port_.reset(nullptr);
++  custom_lidars_cfg_map_.clear();
+   {
+     std::lock_guard<std::mutex> lock(dev_type_mutex_);
+     device_dev_type_.clear();
+@@ -122,8 +138,8 @@ void GeneralCommandHandler::Destory() {
+   }
+ 
+   {
+-    std::mutex commands_mutex_;
+-    std::map<uint32_t, std::pair<Command, TimePoint> > commands_;
++    std::lock_guard<std::mutex> lock(commands_mutex_);
++    commands_.clear();
+   }
+ 
+   livox_lidar_info_change_cb_ = nullptr;
+diff --git a/sdk_core/device_manager.cpp b/sdk_core/device_manager.cpp
+index 7c78acd..57b658c 100644
+--- a/sdk_core/device_manager.cpp
++++ b/sdk_core/device_manager.cpp
+@@ -122,6 +122,25 @@ bool DeviceManager::Init(std::shared_ptr<std::vector<LivoxLidarCfg>>& lidars_cfg
+   custom_lidars_cfg_ptr_ = custom_lidars_cfg_ptr;
+   lidar_logger_cfg_ptr_ = lidar_logger_cfg_ptr;
+   sdk_framework_cfg_ptr_ = sdk_framework_cfg_ptr;
++  fixed_ips_ = sdk_framework_cfg_ptr->fixed_ips;
++  if (fixed_ips_) {
++    if (!sdk_framework_cfg_ptr->master_sdk || !lidars_cfg_ptr->empty() || custom_lidars_cfg_ptr->empty()) {
++      LOG_ERROR("Fixed-IP mode requires explicit lidar_ip arrays and master_sdk.");
++      return false;
++    }
++    for (const auto& cfg : *custom_lidars_cfg_ptr) {
++      struct in_addr ip;
++      if ((cfg.device_type != kLivoxLidarTypeMid360 && cfg.device_type != kLivoxLidarTypeMid360l) ||
++          inet_pton(AF_INET, cfg.lidar_net_info.lidar_ipaddr.c_str(), &ip) != 1 ||
++          ip.s_addr == INADDR_ANY || ntohl(ip.s_addr) >= 0xe0000000u ||
++          inet_pton(AF_INET, cfg.host_net_info.host_ip.c_str(), &ip) != 1 ||
++          ip.s_addr == INADDR_ANY || ntohl(ip.s_addr) >= 0xe0000000u ||
++          !cfg.host_net_info.cmd_data_port || !cfg.lidar_net_info.cmd_data_port) {
++        LOG_ERROR("Invalid fixed-IP lidar configuration.");
++        return false;
++      }
++    }
++  }
+ 
+   if (lidars_cfg_ptr_ && !(lidars_cfg_ptr_->empty())) {
+     detection_host_ip_ = lidars_cfg_ptr_->at(0).host_net_info.host_ip;
+@@ -170,7 +189,7 @@ bool DeviceManager::Init(std::shared_ptr<std::vector<LivoxLidarCfg>>& lidars_cfg
+     return false;
+   }
+ 
+-  if (!(lidars_cfg_ptr_->empty()) || !(custom_lidars_cfg_ptr->empty())) {
++  if (!fixed_ips_) {
+     detection_thread_ = std::make_shared<std::thread>(&DeviceManager::DetectionLidars, this);
+     is_stop_detection_.store(false);
+   }
+@@ -193,7 +212,7 @@ void DeviceManager::GetLidarConfigMap() {
+ }
+ 
+ bool DeviceManager::CreateIOThread() {
+-  if (!CreateDetectionIOThread()) {
++  if (!fixed_ips_ && !CreateDetectionIOThread()) {
+     LOG_ERROR("Device manager init failed, create detection io thread failed.");
+     return false;
+   }
+@@ -230,7 +249,7 @@ bool DeviceManager::CreateCommandIOThread() {
+ 
+ bool DeviceManager::CreateDataIOThread() {
+   data_io_thread_ = std::make_shared<IOThread>();
+-  if (data_io_thread_ == nullptr || !(data_io_thread_->Init(true, false))) {
++  if (data_io_thread_ == nullptr || !(data_io_thread_->Init(!fixed_ips_, false))) {
+     LOG_ERROR("Create command io thread failed, thread_ptr is nullptr or thread init failed");
+     return false;
+   }
+@@ -238,7 +257,7 @@ bool DeviceManager::CreateDataIOThread() {
+ }
+ 
+ bool DeviceManager::CreateChannel() {
+-  if (!CreateDetectionChannel()) {
++  if (!fixed_ips_ && !CreateDetectionChannel()) {
+     LOG_ERROR("Create detection channel failed.");
+     return false;
+   }
+@@ -326,7 +345,8 @@ bool DeviceManager::CreateCommandChannel(const uint8_t dev_type, const HostNetIn
+ 
+ #ifdef WIN32
+ #else
+-  if (dev_type == kLivoxLidarTypeMid360 || dev_type == kLivoxLidarTypeMid360s || dev_type == kLivoxLidarTypeAvia2 || dev_type == kLivoxLidarTypeMid360l) {
++  if (!fixed_ips_ && (dev_type == kLivoxLidarTypeMid360 || dev_type == kLivoxLidarTypeMid360s ||
++                      dev_type == kLivoxLidarTypeAvia2 || dev_type == kLivoxLidarTypeMid360l)) {
+     socket_t broadcast_socket = util::CreateSocket(host_net_info.push_msg_port, true, true, true, "255.255.255.255", "");
+     if (broadcast_socket < 0) {
+       LOG_ERROR("Create broadcast socket failed.");
+@@ -366,7 +386,7 @@ bool DeviceManager::CreateCmdSocketAndAddDelegate(const uint8_t dev_type, const
+   if (host_ip == "local") {
+     sock = util::CreateSocket(port, true, true, true, "", "");
+   } else {
+-    sock = util::CreateSocket(port, true, true, true, host_ip, "");
++    sock = util::CreateSocket(port, true, true, !fixed_ips_, host_ip, "");
+   }
+ 
+   if (sock < 0) {
+@@ -469,6 +489,9 @@ void DeviceManager::OnData(socket_t sock, void *client_data) {
+   tmp_addr.s_addr = handle;
+   std::string lidar_ip = inet_ntoa(tmp_addr);
+ 
++  if (fixed_ips_ && (port == kDetectionPort || !custom_lidars_cfg_map_.count(handle))) {
++    return;
++  }
+   if (lidar_ip == detection_host_ip_) {
+     return;
+   }
+@@ -771,7 +794,17 @@ uint8_t DeviceManager::GetDeviceType(const uint32_t handle) {
+ }
+ 
+ void DeviceManager::OnTimer(TimePoint now) {
+-  GeneralCommandHandler::GetInstance().CommandsHandle(now);
++  auto& commands = GeneralCommandHandler::GetInstance();
++  commands.CommandsHandle(now);
++  // In fixed mode only the command loop runs timers. Retry late-starting devices;
++  // the MID360 handlers suppress further writes after a successful ACK.
++  if (configure_fixed_ips_.load() && now >= next_config_) {
++    next_config_ = now + std::chrono::seconds(1);
++    for (const auto& entry : custom_lidars_cfg_map_) {
++      const auto& cfg = entry.second;
++      commands.UpdateLidarCfg(cfg.device_type, entry.first, cfg.lidar_net_info.cmd_data_port);
++    }
++  }
+ }
+ 
+ int DeviceManager::SendCommand(const uint8_t dev_type, const uint32_t handle, const std::vector<uint8_t>& buf, 
+@@ -822,7 +855,7 @@ bool DeviceManager::GetLoggerCmdChannel(const uint8_t dev_type, const uint32_t h
+ }
+ 
+ void DeviceManager::Destory() {
+-  detection_host_ip_ = "";
++  configure_fixed_ips_.store(false);
+ 
+   if (detection_socket_ > 0) {
+     detection_io_thread_->GetLoop().lock()->RemoveDelegate(detection_socket_, this);
+@@ -853,6 +886,13 @@ void DeviceManager::Destory() {
+     }
+   }
+ 
++  if (fixed_ips_) {
++    cmd_io_thread_.reset();
++    data_io_thread_.reset();
++    fixed_ips_ = false;
++    next_config_ = TimePoint{};
++  }
++
+   for (socket_t& sock : socket_vec_) {
+     util::CloseSock(sock);
+     sock = -1;
+diff --git a/sdk_core/device_manager.h b/sdk_core/device_manager.h
+index 673c18f..e359bfc 100644
+--- a/sdk_core/device_manager.h
++++ b/sdk_core/device_manager.h
+@@ -120,6 +120,7 @@ class DeviceManager : public IOLoop::IOLoopDelegate {
+ 
+   void OnData(socket_t sock, void *);
+   void OnTimer(TimePoint now);
++  void StartFixedIps() { configure_fixed_ips_.store(fixed_ips_); }
+   
+   std::shared_ptr<LivoxLidarSdkFrameworkCfg> sdk_framework_cfg_ptr_;
+ 
+@@ -159,6 +160,9 @@ class DeviceManager : public IOLoop::IOLoopDelegate {
+   std::map<uint8_t, LivoxLidarCfg> type_lidars_cfg_map_;
+   std::map<uint32_t, LivoxLidarCfg> custom_lidars_cfg_map_;
+ 
++  bool fixed_ips_ = false;
++  std::atomic<bool> configure_fixed_ips_{false};
++  TimePoint next_config_{};
+   socket_t detection_socket_;
+   socket_t detection_broadcast_socket_;
+ 
+diff --git a/sdk_core/livox_lidar_sdk.cpp b/sdk_core/livox_lidar_sdk.cpp
+index 86514d2..4c90f43 100644
+--- a/sdk_core/livox_lidar_sdk.cpp
++++ b/sdk_core/livox_lidar_sdk.cpp
+@@ -59,7 +59,8 @@ void GetLivoxLidarSdkVer(LivoxLidarSdkVer *version) {
+   }
+ }
+ 
+-bool LivoxLidarSdkInit(const char* path, const char* host_ip, const LivoxLidarLoggerCfgInfo* log_cfg_info) {
++static bool InitSdk(const char* path, const char* host_ip,
++                    const LivoxLidarLoggerCfgInfo* log_cfg_info, bool fixed_ips) {
+   if (is_initialized) {
+     return false;
+   }
+@@ -92,6 +93,7 @@ bool LivoxLidarSdkInit(const char* path, const char* host_ip, const LivoxLidarLo
+       return false;
+     }
+ 
++    sdk_framework_cfg_ptr->fixed_ips = fixed_ips;
+     if (!DeviceManager::GetInstance().Init(lidars_cfg_ptr, custom_lidars_cfg_ptr, lidar_logger_cfg_ptr, sdk_framework_cfg_ptr)) {
+       return false;
+     }
+@@ -105,6 +107,14 @@ bool LivoxLidarSdkInit(const char* path, const char* host_ip, const LivoxLidarLo
+   return true;
+ }
+ 
++bool LivoxLidarSdkInit(const char* path, const char* host_ip, const LivoxLidarLoggerCfgInfo* log_cfg_info) {
++  return InitSdk(path, host_ip, log_cfg_info, false);
++}
++
++bool LivoxLidarSdkInitFixedIps(const char* path) {
++  return path && InitSdk(path, nullptr, nullptr, true);
++}
++
+ void LivoxLidarSdkUninit() {
+   if (!is_initialized) {
+     return;
+@@ -124,6 +134,7 @@ void LivoxLidarSdkUninit() {
+ }
+ 
+ bool LivoxLidarSdkStart() {
++  DeviceManager::GetInstance().StartFixedIps();
+   return true;
+ }
+ 

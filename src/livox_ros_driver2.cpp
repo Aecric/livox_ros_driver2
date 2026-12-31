@@ -216,6 +216,13 @@ DriverNode::DriverNode(const rclcpp::NodeOptions & node_options)
     lddc_ptr_->RegisterLds(static_cast<Lds *>(read_lidar));
 
     if ((read_lidar->InitLdsLidar(user_config_path))) {
+      const auto& merge = read_lidar->MergeConfig();
+      if (merge.enabled) {
+        lddc_ptr_->SetMergedPrimary(merge.primary);
+        DRIVER_INFO(*this, "Point cloud merge enabled: %s -> %s, frame=%s",
+                    IpNumToString(merge.secondary).c_str(), IpNumToString(merge.primary).c_str(),
+                    frame_id.c_str());
+      }
       DRIVER_INFO(*this, "Init lds lidar success!");
     } else {
       DRIVER_ERROR(*this, "Init lds lidar fail!");
@@ -243,7 +250,8 @@ RCLCPP_COMPONENTS_REGISTER_NODE(livox_ros::DriverNode)
 void DriverNode::PointCloudDataPollThread()
 {
   std::future_status status;
-  std::this_thread::sleep_for(std::chrono::seconds(3));
+  if (lddc_ptr_->lds_ && lddc_ptr_->lds_->UsesDiscovery() &&
+      future_.wait_for(std::chrono::seconds(3)) == std::future_status::ready) return;
   do {
     lddc_ptr_->DistributePointCloudData();
     status = future_.wait_for(std::chrono::microseconds(0));
@@ -253,7 +261,8 @@ void DriverNode::PointCloudDataPollThread()
 void DriverNode::ImuDataPollThread()
 {
   std::future_status status;
-  std::this_thread::sleep_for(std::chrono::seconds(3));
+  if (lddc_ptr_->lds_ && lddc_ptr_->lds_->UsesDiscovery() &&
+      future_.wait_for(std::chrono::seconds(3)) == std::future_status::ready) return;
   do {
     lddc_ptr_->DistributeImuData();
     status = future_.wait_for(std::chrono::microseconds(0));

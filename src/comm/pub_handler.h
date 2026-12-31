@@ -37,6 +37,9 @@
 
 #include "livox_lidar_api.h"
 #include "comm/comm.h"
+#ifdef BUILDING_ROS2
+#include "pointcloud_merger.h"
+#endif
 
 namespace livox_ros {
 
@@ -87,6 +90,11 @@ class PubHandler {
   void RequestExit();
   void Init();
   void SetPointCloudConfig(const double publish_freq);
+#ifdef BUILDING_ROS2
+  void SetPointcloudMerge(const PointcloudMergeConfig& config) {
+    if (config.enabled) merger_ = std::make_unique<PointcloudMerger>(config);
+  }
+#endif
   void SetPointCloudsCallback(PointCloudsCallback cb, void* client_data);
   void AddLidarsExtParam(LidarExtParameter& extrinsic_params);
   void ClearAllLidarsExtrinsicParams();
@@ -145,6 +153,9 @@ class PubHandler {
   void* imu_client_data_ = nullptr;
 
   PointFrame frame_;
+#ifdef BUILDING_ROS2
+  std::unique_ptr<PointcloudMerger> merger_;
+#endif
 
   std::deque<RawPacket> raw_packet_queue_;
 
